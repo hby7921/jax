@@ -222,8 +222,13 @@ def check_vmap_rule_trees(rule, original_out_tree, out_tree, out_batched_tree):
 def maybe_bdim_at_front(x, bdim):
   if bdim is None:
     return x
-  else:
+  if type(bdim) is int:
     return util.moveaxis(x, bdim, 0)
+  if bdim == core.typeof(x).leading_axis_spec():
+    return x
+  raise NotImplementedError(
+      "custom_vmap does not yet support moving a non-leading mapping spec "
+      f"{bdim} to the front")
 
 # Like batching.batch except (a) not curried and (b) returns inferred output
 # axes instead of accepting and matching a given spec of output axes. Assumes
@@ -242,9 +247,12 @@ def custom_vmap_impl(*args, call, rule, in_tree, out_tree):
   return core.jaxpr_as_fun(call)(*args)
 
 
-def custom_vmap_batching(args_flat, dims, *, call, rule, in_tree, out_tree):
-  del call
-  axis_size, = {x.shape[d] for x, d in zip(args_flat, dims) if d is not None}
+def custom_vmap_batching(axis_data, args_flat, dims, *, call, rule, in_tree, out_tree):
+  if all(d is None for d in dims):
+    outs = custom_vmap_p.bind(*args_flat, call=call, rule=rule,
+                              in_tree=in_tree, out_tree=out_tree)
+    return outs, [None] * len(outs)
+  axis_size = axis_data.size
   args_flat = map(maybe_bdim_at_front, args_flat, dims)
   flat_in_batched = [d is not None for d in dims]
 
@@ -254,7 +262,8 @@ def custom_vmap_batching(args_flat, dims, *, call, rule, in_tree, out_tree):
   flat_outs, tree1 = tree_flatten(out)
   flat_out_batched, tree2 = tree_flatten(out_batched)
   check_vmap_rule_trees(rule, out_tree, tree1, tree2)
-  flat_out_dims = [0 if b else None for b in flat_out_batched]
+  flat_out_dims = [core.typeof(x).leading_axis_spec() if b else None
+                   for x, b in zip(flat_outs, flat_out_batched)]
   return flat_outs, flat_out_dims
 
 
@@ -347,7 +356,7 @@ custom_vmap_p = core.Primitive('custom_vmap_call')
 custom_vmap_p.multiple_results = True
 custom_vmap_p.def_impl(custom_vmap_impl)
 custom_vmap_p.def_effectful_abstract_eval(custom_vmap_abstract_eval)
-batching.primitive_batchers[custom_vmap_p] = custom_vmap_batching
+batching.fancy_primitive_batchers[custom_vmap_p] = custom_vmap_batching
 ad.primitive_jvps[custom_vmap_p] = custom_vmap_jvp
 mlir.register_lowering(
     custom_vmap_p,

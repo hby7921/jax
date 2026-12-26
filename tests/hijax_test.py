@@ -1014,6 +1014,21 @@ class HijaxTest(jtu.JaxTestCase):
                    out_axes=TupSpec((0, 0)), axis_size=3)(tup)
     self.assertAllClose(out.elts, tup.elts)
 
+  def test_tuple_custom_vmap(self):
+    @jax.custom_batching.custom_vmap
+    def ident(tup):
+      return tup
+
+    @ident.def_vmap
+    def ident_vmap(axis_size, in_batched, tup):
+      self.assertEqual(axis_size, 3)
+      return tup, in_batched[0]
+
+    tup = make_tup(jnp.arange(3.), jnp.arange(3.) + 1)
+    spec = TupSpec((0, 0))
+    out = jax.vmap(ident, in_axes=spec, out_axes=spec, axis_size=3)(tup)
+    self.assertAllClose(out.elts, tup.elts)
+
   def test_tuple_vmap_of_jit(self):
     # https://github.com/jax-ml/jax/issues/38125
     tup = make_tup(jnp.arange(3.), jnp.arange(3.))
